@@ -1,7 +1,9 @@
 import { useState, useEffect, useMemo } from 'react';
 
 export default function FxCalculator({ rates, commission, onClose }) {
-  const [pair, setPair] = useState('mep');
+  // Arranca en el primer tipo de cambio que tenga cotización: si falta el
+  // AL30C no hay CCL ni canje, y abrir en una pestaña vacía no sirve.
+  const [pair, setPair] = useState(() => ['mep', 'ccl', 'canje'].find(k => rates?.[k]) || 'mep');
   const [dir, setDir] = useState('compra');
   const [inputSide, setInputSide] = useState('from');
   const [inputValue, setInputValue] = useState('');
@@ -13,14 +15,22 @@ export default function FxCalculator({ rates, commission, onClose }) {
   }, [onClose]);
 
   const config = useMemo(() => {
-    const map = {
-      'mep-compra':   { from: 'ARS',     to: 'USD MEP', mult: 1 / rates.mep.compra.con, displayRate: rates.mep.compra.con, isPct: false },
-      'mep-venta':    { from: 'USD MEP', to: 'ARS',     mult: rates.mep.venta.con,      displayRate: rates.mep.venta.con,  isPct: false },
-      'ccl-compra':   { from: 'ARS',     to: 'USD CCL', mult: 1 / rates.ccl.compra.con, displayRate: rates.ccl.compra.con, isPct: false },
-      'ccl-venta':    { from: 'USD CCL', to: 'ARS',     mult: rates.ccl.venta.con,      displayRate: rates.ccl.venta.con,  isPct: false },
-      'canje-compra': { from: 'USD MEP', to: 'USD CCL', mult: 1 + rates.canje.compra.con, displayRate: rates.canje.compra.con, isPct: true },
-      'canje-venta':  { from: 'USD CCL', to: 'USD MEP', mult: 1 + rates.canje.venta.con,  displayRate: rates.canje.venta.con,  isPct: true },
-    };
+    // Un tipo de cambio puede venir en null si falta el bono que lo compone
+    // (p.ej. sin AL30C en un feriado de EE.UU. no hay CCL ni canje). Sólo se
+    // arman las operaciones que se pueden calcular.
+    const map = {};
+    if (rates.mep) {
+      map['mep-compra'] = { from: 'ARS',     to: 'USD MEP', mult: 1 / rates.mep.compra.con, displayRate: rates.mep.compra.con, isPct: false };
+      map['mep-venta']  = { from: 'USD MEP', to: 'ARS',     mult: rates.mep.venta.con,      displayRate: rates.mep.venta.con,  isPct: false };
+    }
+    if (rates.ccl) {
+      map['ccl-compra'] = { from: 'ARS',     to: 'USD CCL', mult: 1 / rates.ccl.compra.con, displayRate: rates.ccl.compra.con, isPct: false };
+      map['ccl-venta']  = { from: 'USD CCL', to: 'ARS',     mult: rates.ccl.venta.con,      displayRate: rates.ccl.venta.con,  isPct: false };
+    }
+    if (rates.canje) {
+      map['canje-compra'] = { from: 'USD MEP', to: 'USD CCL', mult: 1 + rates.canje.compra.con, displayRate: rates.canje.compra.con, isPct: true };
+      map['canje-venta']  = { from: 'USD CCL', to: 'USD MEP', mult: 1 + rates.canje.venta.con,  displayRate: rates.canje.venta.con,  isPct: true };
+    }
     return map[`${pair}-${dir}`];
   }, [pair, dir, rates]);
 
@@ -54,11 +64,12 @@ export default function FxCalculator({ rates, commission, onClose }) {
 
         <div style={S.body}>
           <div style={S.tabs}>
+            {/* Sólo las pestañas que tienen cotización. */}
             {[
               { k: 'mep', label: 'DÓLAR MEP' },
               { k: 'ccl', label: 'DÓLAR CCL' },
               { k: 'canje', label: 'CANJE' },
-            ].map(t => (
+            ].filter(t => rates[t.k]).map(t => (
               <button
                 key={t.k}
                 style={{ ...S.tab, ...(pair === t.k ? S.tabActive : {}) }}

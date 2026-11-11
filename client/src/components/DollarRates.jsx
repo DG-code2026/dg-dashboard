@@ -62,13 +62,27 @@ export default function DollarRates({ data, commission, market }) {
     const al30 = extract(data?.AL30);
     const al30d = extract(data?.AL30D);
     const al30c = extract(data?.AL30C);
-    if (!al30 || !al30d || !al30c) return null;
+
+    // Cada tipo de cambio se calcula por separado, con los bonos que hagan
+    // falta y nada más:
+    //   MEP   = AL30 / AL30D
+    //   CCL   = AL30 / AL30C
+    //   CANJE = AL30C / AL30D
+    //
+    // Antes se exigían los tres y, si faltaba uno, no se mostraba ninguno.
+    // Eso pasa de verdad: los feriados de EE.UU. no coinciden con los
+    // argentinos, y en esos días el AL30C no opera mientras el MEP funciona
+    // normal. No tiene sentido ocultar el MEP porque no hay cable.
+    const hayMep   = !!(al30 && al30d);
+    const hayCcl   = !!(al30 && al30c);
+    const hayCanje = !!(al30c && al30d);
+    if (!hayMep && !hayCcl && !hayCanje) return null;
 
     // CL = cierre de la rueda anterior (Primary ya omite fines de semana/feriados)
-    const prevMep = al30.close && al30d.close ? al30.close / al30d.close : null;
-    const prevCcl = al30.close && al30c.close ? al30.close / al30c.close : null;
-    const prevCanjeC = al30c.close && al30d.close ? (al30c.close / al30d.close) - 1 : null;
-    const prevCanjeV = al30d.close && al30c.close ? (al30d.close / al30c.close) - 1 : null;
+    const prevMep = hayMep && al30.close && al30d.close ? al30.close / al30d.close : null;
+    const prevCcl = hayCcl && al30.close && al30c.close ? al30.close / al30c.close : null;
+    const prevCanjeC = hayCanje && al30c.close && al30d.close ? (al30c.close / al30d.close) - 1 : null;
+    const prevCanjeV = hayCanje && al30d.close && al30c.close ? (al30d.close / al30c.close) - 1 : null;
 
     // Convención CLIENTE (la del trader, no la bancaria):
     //   COMPRA = precio al que el CLIENTE compra USD vía MEP/CCL
@@ -80,35 +94,42 @@ export default function DollarRates({ data, commission, market }) {
     // Ojo: esto es lo OPUESTO a la convención bancaria del Oficial publicado
     // por BNA. El cartel del Oficial de abajo también swapea labels para que
     // todo el panel sea consistente desde la mirada del operador.
-    const mC_sin = al30.offer / al30d.bid;     // compra MEP (cliente compra USD)
-    const mV_sin = al30.bid / al30d.offer;     // venta MEP (cliente vende USD)
-    const cC_sin = al30.offer / al30c.bid;     // compra CCL (cliente compra USD)
-    const cV_sin = al30.bid / al30c.offer;     // venta CCL (cliente vende USD)
+    const mC_sin = hayMep ? al30.offer / al30d.bid : null;   // compra MEP (cliente compra USD)
+    const mV_sin = hayMep ? al30.bid / al30d.offer : null;   // venta MEP (cliente vende USD)
+    const cC_sin = hayCcl ? al30.offer / al30c.bid : null;   // compra CCL (cliente compra USD)
+    const cV_sin = hayCcl ? al30.bid / al30c.offer : null;   // venta CCL (cliente vende USD)
     // Canje: las flechas en el JSX siguen siendo MEP→CCL bajo COMPRA y CCL→MEP
     // bajo VENTA. Ahora COMPRA muestra el % de la operación MEP→CCL (descuento
     // al irte a CCL → negativo) y VENTA el de CCL→MEP (premium al traer a MEP
     // → positivo), alineado con la perspectiva del operador que ejecuta el canje.
-    const jC_sin = (al30c.bid / al30d.offer) - 1;   // canje MEP→CCL "compra" (operación: vendo AL30 ARS, compro AL30C)
-    const jV_sin = (al30d.bid / al30c.offer) - 1;   // canje CCL→MEP "venta"  (operación: vendo AL30C, compro AL30D)
+    const jC_sin = hayCanje ? (al30c.bid / al30d.offer) - 1 : null;   // canje MEP→CCL "compra" (operación: vendo AL30 ARS, compro AL30C)
+    const jV_sin = hayCanje ? (al30d.bid / al30c.offer) - 1 : null;   // canje CCL→MEP "venta"  (operación: vendo AL30C, compro AL30D)
 
     // Comisión completa en AMBAS patas (compra de un bono + venta del otro).
+    // Los que no se pueden calcular van en null y su card no se dibuja.
     return {
-      mep: {
+      faltantes: [
+        !al30  && 'AL30',
+        !al30d && 'AL30D',
+        !al30c && 'AL30C',
+      ].filter(Boolean),
+      mep: !hayMep ? null : {
         compra: { sin: mC_sin, con: (al30.offer * (1 + c)) / (al30d.bid * (1 - c)), var: prevMep ? (mC_sin - prevMep) / prevMep : null },
         venta:  { sin: mV_sin, con: (al30.bid * (1 - c)) / (al30d.offer * (1 + c)), var: prevMep ? (mV_sin - prevMep) / prevMep : null },
       },
-      ccl: {
+      ccl: !hayCcl ? null : {
         compra: { sin: cC_sin, con: (al30.offer * (1 + c)) / (al30c.bid * (1 - c)), var: prevCcl ? (cC_sin - prevCcl) / prevCcl : null },
         venta:  { sin: cV_sin, con: (al30.bid * (1 - c)) / (al30c.offer * (1 + c)), var: prevCcl ? (cV_sin - prevCcl) / prevCcl : null },
       },
-      canje: {
+      canje: !hayCanje ? null : {
         compra: { sin: jC_sin, con: ((al30c.bid * (1 - c)) / (al30d.offer * (1 + c))) - 1, var: prevCanjeC != null ? jC_sin - prevCanjeC : null },
         venta:  { sin: jV_sin, con: ((al30d.bid * (1 - c)) / (al30c.offer * (1 + c))) - 1, var: prevCanjeV != null ? jV_sin - prevCanjeV : null },
       },
     };
   }, [data, c]);
 
-  if (!rates) return <div style={S.loading}><span style={S.loadingText}>Esperando datos de los 3 tickers...</span></div>;
+  // Sólo cuando no hay NINGÚN tipo de cambio calculable.
+  if (!rates) return <div style={S.loading}><span style={S.loadingText}>Esperando datos de mercado…</span></div>;
 
   return (
     <div style={S.wrapper}>
@@ -140,10 +161,24 @@ export default function DollarRates({ data, commission, market }) {
           En mobile/tablet pasa a 1 columna por viewport limitado. */}
       <div style={S.grid2x2}>
         <OficialCard oficial={oficial} error={oficialErr} delay={0} />
-        <DollarCard title="DÓLAR MEP" pair="AL30 / AL30D" rates={rates.mep} kind="mep" delay={100} onShare={setShareSpec} />
-        <DollarCard title="DÓLAR CCL" pair="AL30 / AL30C" rates={rates.ccl} kind="ccl" delay={200} onShare={setShareSpec} />
-        <CanjeCard rates={rates.canje} delay={300} onShare={setShareSpec} />
+        {rates.mep   && <DollarCard title="DÓLAR MEP" pair="AL30 / AL30D" rates={rates.mep} kind="mep" delay={100} onShare={setShareSpec} />}
+        {rates.ccl   && <DollarCard title="DÓLAR CCL" pair="AL30 / AL30C" rates={rates.ccl} kind="ccl" delay={200} onShare={setShareSpec} />}
+        {rates.canje && <CanjeCard rates={rates.canje} delay={300} onShare={setShareSpec} />}
       </div>
+
+      {/* Si falta algún bono se dice cuál y qué se dejó de mostrar, en vez de
+          que la card desaparezca sin explicación. El caso típico es un
+          feriado en EE.UU.: el AL30C no opera y se cae CCL y canje. */}
+      {rates.faltantes.length > 0 && (
+        <div style={S.aviso}>
+          Sin cotización de <b>{rates.faltantes.join(' y ')}</b>
+          {!rates.ccl && !rates.canje && ' — no se puede calcular CCL ni canje'}
+          {!rates.ccl && rates.canje && ' — no se puede calcular el CCL'}
+          {rates.ccl && !rates.canje && ' — no se puede calcular el canje'}
+          {!rates.mep && ' — no se puede calcular el MEP'}.
+          {' '}Suele pasar en feriados que no coinciden entre Argentina y EE.UU.
+        </div>
+      )}
       {showCalc && <FxCalculator rates={rates} commission={commission} onClose={() => setShowCalc(false)} />}
       {shareSpec && <SharePriceModal spec={shareSpec} commission={commission} onClose={() => setShareSpec(null)} />}
     </div>
@@ -356,6 +391,15 @@ const S = {
   badgeReason:    { fontWeight: 400, opacity: 0.85, marginLeft: 4 },
 
   calcBtn: { display: 'inline-flex', alignItems: 'center', gap: 8, padding: '7px 12px', background: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: 6, color: 'var(--text)', fontFamily: "'Roboto Mono', monospace", fontSize: 10, fontWeight: 700, letterSpacing: 2, cursor: 'pointer', transition: 'all 0.15s' },
+  // Aviso de cotización faltante. Ámbar: no es un error de la app, es que el
+  // instrumento no está operando.
+  aviso: {
+    marginTop: 14,
+    background: 'var(--warn-soft)', border: '1px solid var(--warn-border)', borderRadius: 6,
+    padding: '9px 13px',
+    fontFamily: "'Roboto Mono', monospace", fontSize: 10.5, lineHeight: 1.5,
+    color: 'var(--text)', letterSpacing: 0.3,
+  },
   loading: { textAlign: 'center', padding: 40 },
   loadingText: { fontFamily: "'Roboto Mono', monospace", fontSize: 12, color: 'var(--text-dim)', letterSpacing: 1 },
   // Grilla 2×2 que colapsa naturalmente a 1 col cuando el viewport es chico:
