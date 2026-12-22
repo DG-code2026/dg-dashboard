@@ -2423,18 +2423,16 @@ async function saveMarketSnapshot(reason = 'periodic') {
     data: latestData,        // { AL30: {...}, AL30D: {...}, AL30C: {...}, ... }
   };
   try {
-    const existing = await supa(`/settings?key=eq.${SNAPSHOT_KEY}`);
-    if (Array.isArray(existing) && existing.length) {
-      await supa(`/settings?key=eq.${SNAPSHOT_KEY}`, {
-        method: 'PATCH',
-        body: { value: payload, updated_at: new Date().toISOString() },
-      });
-    } else {
-      await supa('/settings', {
-        method: 'POST',
-        body: { key: SNAPSHOT_KEY, value: payload },
-      });
-    }
+    // Upsert en un solo request. Antes eran dos — un SELECT para ver si la
+    // fila existía y después el PATCH — por cada guardado. `key` es la PK de
+    // `settings`, así que PostgREST resuelve el conflicto solo.
+    // `return=minimal` evita que nos devuelva la fila entera de vuelta.
+    await supa('/settings', {
+      method: 'POST',
+      prefer: 'resolution=merge-duplicates,return=minimal',
+      body: { key: SNAPSHOT_KEY, value: payload, updated_at: new Date().toISOString() },
+    });
+    ultimoSnapshotMs = Date.now();
   } catch (e) {
     console.warn('[snapshot] save fallo:', e.message);
   }
@@ -2466,6 +2464,23 @@ async function loadMarketSnapshot() {
 //     próximo tick mientras `latestData` esté fresco (ver maybeSaveFxClose).
 let lastMarketOpen = false;
 const SNAPSHOT_PERIODIC_MS = 60_000;
+
+// Cada cuánto se PERSISTE el snapshot, que no es lo mismo que cada cuánto
+// corre el tick. El tick sigue siendo de un minuto porque también detecta la
+// transición de apertura/cierre y dispara las fotos de FX.
+//
+// El snapshot existe para una sola cosa: que si el server se reinicia fuera
+// de horario, el browser siga viendo los precios de cierre en vez de una
+// pantalla vacía. Para eso no hace falta grabar cada minuto.
+//
+// Grabando por minuto eran ~400 escrituras por rueda de una fila de 5 KB, y
+// Supabase empezó a avisar que el proyecto estaba agotando su presupuesto de
+// Disk IO: 72.000 updates sobre una tabla de 9 filas, con 1.122 pasadas de
+// autovacuum detrás. Cada 10 minutos alcanza de sobra y baja eso 10 veces.
+// El guardado forzado al cierre y el de apagado no se tocan: esos son los
+// que importan para no perder el último estado de la rueda.
+const SNAPSHOT_MIN_INTERVAL_MS = 10 * 60_000;
+let ultimoSnapshotMs = 0;
 setInterval(() => {
   const open = isMarketOpen();
   // Fotos de apertura (10:35) y cierre (16:55) para el gráfico de evolución.
@@ -2476,7 +2491,10 @@ setInterval(() => {
   // prendido la resolución de plazos se desactualiza.
   maybeRediscover();
   if (open) {
-    saveMarketSnapshot('periodic');
+    // Checkpoint espaciado, no una escritura por minuto.
+    if (Date.now() - ultimoSnapshotMs >= SNAPSHOT_MIN_INTERVAL_MS) {
+      saveMarketSnapshot('periodic');
+    }
   } else if (lastMarketOpen) {
     // Justo cerró el mercado → forzar save final con el último estado.
     saveMarketSnapshot('post_cierre');
